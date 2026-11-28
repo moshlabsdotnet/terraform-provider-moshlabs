@@ -5,7 +5,6 @@ package provider
 
 import (
 	"context"
-	"fmt"
 
 	uuid "github.com/hashicorp/go-uuid"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -54,15 +53,14 @@ func (r *StateResource) Metadata(_ context.Context, req resource.MetadataRequest
 }
 
 func (r *StateResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	if req.ProviderData == nil {
+	data, err := providerDataFrom(req.ProviderData)
+	if err != nil {
+		resp.Diagnostics.AddError("Unexpected Resource Configure Type", err.Error())
 		return
 	}
-	v, ok := req.ProviderData.(string)
-	if !ok {
-		resp.Diagnostics.AddError("Unexpected Resource Configure Type", fmt.Sprintf("Expected string terraform version, got %T. This is a provider bug.", req.ProviderData))
-		return
+	if data != nil {
+		r.terraformVersion = data.terraformVersion
 	}
-	r.terraformVersion = v
 }
 
 func (r *StateResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {

@@ -3,12 +3,12 @@
 page_title: "moshlabs_context Data Source - moshlabs"
 subcategory: ""
 description: |-
-  Resolves the platform/account/environment/service context for the calling scope: cascades metadata and builds the labels map, exactly as modules/system-context does, but as a single data source read instead of nested module calls.
+  Reads a context from the organization's context.json. Read-only: the context must already exist (see the moshlabs_context resource).
 ---
 
 # moshlabs_context (Data Source)
 
-Resolves the platform/account/environment/service context for the calling scope: cascades metadata and builds the labels map, exactly as modules/system-context does, but as a single data source read instead of nested module calls.
+Reads a context from the organization's `context.json`. Read-only: the context must already exist (see the `moshlabs_context` resource).
 
 ## Example Usage
 
@@ -16,51 +16,26 @@ Resolves the platform/account/environment/service context for the calling scope:
 # Copyright 2026 Mosh Labs
 # SPDX-License-Identifier: Apache-2.0
 
-# Platform scope — the top of the hierarchy.
-data "moshlabs_context" "platform" {
-  platform = "core"
-  metadata = {
-    organization  = "acme.com"
-    status        = "ACTIVE"
-    control_plane = "core"
-  }
-}
-
-# Account scope — receives the platform's resolved context via `init`
-# instead of re-deriving it.
-data "moshlabs_context" "account" {
-  init    = data.moshlabs_context.platform
-  account = "acme"
-  metadata = {
-    ecosystem = "production"
-    cloud     = "gcp"
-  }
-}
-
-# Environment scope — receives the account's resolved context via `init`.
-data "moshlabs_context" "environment" {
-  init        = data.moshlabs_context.account
-  environment = "prod"
-  metadata = {
-    region = "us-east1"
-  }
-}
-
-# Service scope — receives the environment's resolved context via `init`.
 data "moshlabs_context" "service" {
-  init    = data.moshlabs_context.environment
-  service = "api"
-  metadata = {
-    version = "1.2.3"
-  }
+  account     = "acme-prod"
+  environment = "prod"
+  service     = "api"
 }
 
-output "service_scope" {
-  value = data.moshlabs_context.service.scope # => "service"
+# Environment names are unique within a platform, so the account can be
+# omitted. scope returns a higher level of the located context.
+data "moshlabs_context" "account_of_prod" {
+  environment = "prod"
+  scope       = "account"
 }
 
-output "service_labels" {
-  value = data.moshlabs_context.service.labels
+# Any platform in the organization can be read.
+data "moshlabs_context" "spoke" {
+  platform = "edge"
+}
+
+output "project_id" {
+  value = data.moshlabs_context.service.annotations["cloud.moshlabs.net/gcp/project_id"]
 }
 ```
 
@@ -69,25 +44,14 @@ output "service_labels" {
 
 ### Optional
 
-- `account` (String) Account name. Leave unset to resolve a platform-scoped context.
-- `environment` (String) Environment name. Requires account to be set (directly or via init). Leave unset to resolve an account-scoped context.
-- `init` (Attributes) The already-resolved context of the parent scope (e.g. the output of a `moshlabs_context` data source one level up). Fields set directly (platform/account/environment/service/metadata) take precedence over the matching init field. (see [below for nested schema](#nestedatt--init))
-- `metadata` (Dynamic) Metadata for this scope, merged over init.metadata. Accepts any shape (matching system-context's permissive `any`-typed metadata argument) — only the keys declared by each resolved scope are kept (platform: organization/status/control_plane, all required; account: +ecosystem (required)/cloud/region; environment: +region; service: +version); everything else is silently dropped, same as the HCL module's per-scope object() type coercion. The resolved value is a flat string map in which declared-but-unset keys are present as null.
-- `platform` (String) Platform name. Required, directly or via init — this is the top of the hierarchy.
-- `service` (String) Service name. Requires environment to be set (directly or via init) — a service always belongs to an environment.
+- `account` (String) Account name. May be omitted when `environment` is set, since environment names are unique within a platform.
+- `environment` (String) Environment name.
+- `platform` (String) Platform to read from. Defaults to the provider's `platform`; any platform in the organization can be read.
+- `scope` (String) Which level of the located context to return: "platform", "account", "environment", or "service". Defaults to the deepest coordinate set; must not be deeper than it.
+- `service` (String) Service name. Requires `environment`.
 
 ### Read-Only
 
+- `annotations` (Map of String) Annotations cascaded from the platform down to this scope; a lower scope overrides an inherited key.
 - `labels` (Map of String) Cloud-resource-label-safe key/values accumulated across the scope cascade (lowercased, underscores->dashes in keys, dots->dashes in values).
-- `scope` (String) The deepest resolved scope: "platform", "account", "environment", or "service".
-
-<a id="nestedatt--init"></a>
-### Nested Schema for `init`
-
-Optional:
-
-- `account` (String)
-- `environment` (String)
-- `metadata` (Map of String)
-- `platform` (String)
-- `service` (String)
+- `metadata` (Map of String) Metadata cascaded from the platform down to this scope. Every key declared by a resolved scope is present; unset optional keys are null. Includes `platform` and `scope`.

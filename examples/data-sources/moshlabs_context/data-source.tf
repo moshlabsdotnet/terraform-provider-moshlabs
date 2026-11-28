@@ -1,49 +1,24 @@
 # Copyright 2026 Mosh Labs
 # SPDX-License-Identifier: Apache-2.0
 
-# Platform scope — the top of the hierarchy.
-data "moshlabs_context" "platform" {
-  platform = "core"
-  metadata = {
-    organization  = "acme.com"
-    status        = "ACTIVE"
-    control_plane = "core"
-  }
-}
-
-# Account scope — receives the platform's resolved context via `init`
-# instead of re-deriving it.
-data "moshlabs_context" "account" {
-  init    = data.moshlabs_context.platform
-  account = "acme"
-  metadata = {
-    ecosystem = "production"
-    cloud     = "gcp"
-  }
-}
-
-# Environment scope — receives the account's resolved context via `init`.
-data "moshlabs_context" "environment" {
-  init        = data.moshlabs_context.account
-  environment = "prod"
-  metadata = {
-    region = "us-east1"
-  }
-}
-
-# Service scope — receives the environment's resolved context via `init`.
 data "moshlabs_context" "service" {
-  init    = data.moshlabs_context.environment
-  service = "api"
-  metadata = {
-    version = "1.2.3"
-  }
+  account     = "acme-prod"
+  environment = "prod"
+  service     = "api"
 }
 
-output "service_scope" {
-  value = data.moshlabs_context.service.scope # => "service"
+# Environment names are unique within a platform, so the account can be
+# omitted. scope returns a higher level of the located context.
+data "moshlabs_context" "account_of_prod" {
+  environment = "prod"
+  scope       = "account"
 }
 
-output "service_labels" {
-  value = data.moshlabs_context.service.labels
+# Any platform in the organization can be read.
+data "moshlabs_context" "spoke" {
+  platform = "edge"
+}
+
+output "project_id" {
+  value = data.moshlabs_context.service.annotations["cloud.moshlabs.net/gcp/project_id"]
 }

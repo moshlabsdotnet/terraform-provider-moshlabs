@@ -15,11 +15,18 @@ terraform {
   required_providers {
     moshlabs = {
       source  = "moshlabsdotnet/moshlabs"
-      version = "~> 1.0"
+      version = "~> 2.0"
     }
   }
 }
+
+provider "moshlabs" {
+  platform = "core"
+  backend  = { gcs = { bucket = "acme-context" } } # or { s3 = { bucket, region } }
+}
 ```
+
+`platform` and `backend` are only required when `moshlabs_context` is used.
 
 **Why:** these two modules are called at 100+ sites combined across the module tree, and neither is a
 cheap passthrough — `system-context` instantiates up to 4 more nested modules per call, and
@@ -34,38 +41,39 @@ Live and published. Every `module "context"` and `module "resource"` call site u
 `terraform-modules/modules/` (65+ and 49 directories respectively) has been migrated to
 `data "moshlabs_context" "context"` / `data "moshlabs_resource" "resource"`. `modules/system-context`
 and `modules/system-resource` themselves are still on disk in `terraform-modules` but have no remaining
-callers there — candidates for deletion once downstream consumers (PlatformInfrastructure,
-SutureHealth.Platform) have had a chance to pick up this provider too.
-`moshlabs_context`/`moshlabs_resource` have no side effects — they only derive values —
-so both are data sources, not resources: if it doesn't hold state or manage a lifecycle, it doesn't belong
-in a resource. `moshlabs_state` (see below) is the one exception, and deliberately so — a real state
-file's `lineage`/`serial` genuinely are lifecycle facts, which is exactly why it's this provider's only
-resource.
+callers there — candidates for deletion once downstream consumers have had a chance to pick up this provider too.
+
+v2 makes contexts persisted: the `moshlabs_context` resource manages one entry in the organization's
+`context.json` in the backend bucket, and the `moshlabs_context` data source is a pure read of it.
+`moshlabs_resource` has no side effects, so it stays a data source.
 
 ## `moshlabs_context`
 
-Inputs mirror `system-context`'s variables:
+Rules enforced on every write: [docs/guides/context-taxonomy.md](docs/guides/context-taxonomy.md).
+
+**Resource** — one entry in `context.json`, always under the provider's `platform`.
 
 | Attribute | Type | Notes |
 |---|---|---|
-| `init` | object | The parent scope's already-resolved context (`platform`, `account`, `environment`, `service`, `metadata`) — typically the whole parent data source (or `system-context` module output). `init.metadata` is `map(string)`. |
-| `platform` / `account` / `environment` / `service` | string, optional+computed | A direct value here wins over the matching `init` field (`""` counts as unset). `platform` is required somewhere in the chain; `environment` requires `account`; `service` requires `environment`. |
-| `metadata` | dynamic (any shape), optional+computed | Matches `system-context`'s permissive `any`-typed metadata argument — you can pass a rich object (e.g. a whole `var.config`) without curating it first. Merged over `init.metadata`, then only the keys each resolved scope declares are kept; everything else is silently dropped, same as the original HCL's per-scope `object()` type coercion. Declared keys: platform → `organization`, `status` (`"ACTIVE"`/`"INACTIVE"`), `control_plane`, all required; account → adds `ecosystem` (required, `"production"`/`"development"`), `cloud` (`"gcp"`/`"aws"`), `region`; environment → `region`; service → `version`. |
+| `init` | object, optional | A higher-scope context to build on (another resource's `context`, or a data source). Only its coordinates are used; the parent must exist. |
+| `account` / `environment` / `service` | string, optional | This context's position, set directly or inherited from `init`. Changing it replaces the context. |
+| `metadata` | map(string), optional | Own-scope keys only; anything else is an error. `ecosystem`/`cloud` are immutable. |
+| `annotations` | map(string), optional | `<dns-prefix>/<path>` keys, e.g. `cloud.moshlabs.net/gcp/project_id`. Only the key format is validated. |
+| `id` | computed | `platform[/account[/environment[/service]]]`; also the import id. |
+| `context` | computed object | Resolved `platform`/`account`/`environment`/`service`/`scope`/`metadata`/`annotations`/`labels`. Pass it to modules, `moshlabs_resource`, or a child's `init`. |
 
-Computed-only outputs: `scope` (`"platform"`, `"account"`, `"environment"`, or `"service"` — whichever
-was resolved) and `labels` (the same cascading, filtered, lowercased/dash-normalized label map
-`system-context` builds).
+**Data source** — read-only lookup; errors if the context doesn't exist.
 
-**Nulls are preserved, not dropped.** Like the HCL module's output, resolved `metadata` contains every
-declared key for the resolved scope — unset optional ones as explicit nulls (`cloud = null`), so
-`context.metadata.cloud` indexes cleanly. A required key that is present-but-null (e.g.
-`control_plane = null` arriving via `init.metadata`) passes, exactly as it does in HCL; `status` and
-`ecosystem` still fail when null, since the HCL `contains()` validation rejects a null.
+| Attribute | Type | Notes |
+|---|---|---|
+| `platform` | string, optional | Defaults to the provider's; any platform in the organization can be read. |
+| `account` / `environment` / `service` | string, optional | `account` may be omitted when `environment` is set. |
+| `scope` | string, optional | Which level of the located context to return. Defaults to the deepest coordinate set. |
 
-See [internal/provider/context.go](internal/provider/context.go) for the full cascade logic and
-[internal/provider/context_test.go](internal/provider/context_test.go) for the behavior it's pinned to.
-The `computeContext` parity cases there were captured verbatim from `terraform apply` runs of
-`modules/system-context` itself, including the error and null/empty-string edge cases.
+Outputs match the resource's `context` object, at the top level.
+
+Writes are read → validate the whole document → conditional put (GCS generation / S3 ETag), retried on
+concurrent modification. `make testacc` runs the Terraform acceptance tests against an in-memory store.
 
 ## `moshlabs_resource`
 
@@ -106,8 +114,8 @@ without re-running the module graph that originally computed it. This is the sam
 different angle: instead of collapsing a fan-out module call into one data source read, a shim state file
 lets a downstream root skip walking the source graph entirely.
 
-**This is a resource, not a data source** — the only one this provider has. `moshlabs_context`/
-`moshlabs_resource` are pure functions of their inputs, safe to recompute on every read; a real state
+**This is a resource, not a data source.** `moshlabs_resource` is a pure function of its inputs, safe to
+recompute on every read; a real state
 file's `lineage` and `serial` are lifecycle facts (assigned once, incremented on change) that a stateless
 data source has nowhere to remember between reads. `terraform_version` is threaded down from the
 provider's own `Configure`, populated from the actual calling Terraform's `ConfigureRequest.TerraformVersion`.

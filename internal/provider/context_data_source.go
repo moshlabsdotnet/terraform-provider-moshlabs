@@ -5,97 +5,91 @@ package provider
 
 import (
 	"context"
-	"strconv"
+	"fmt"
 
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-var _ datasource.DataSource = &ContextDataSource{}
+var (
+	_ datasource.DataSource              = &ContextDataSource{}
+	_ datasource.DataSourceWithConfigure = &ContextDataSource{}
+)
 
 func NewContextDataSource() datasource.DataSource {
 	return &ContextDataSource{}
 }
 
-type ContextDataSource struct{}
+type ContextDataSource struct {
+	data *providerData
+}
 
-// contextInitModel mirrors the `init` object system-context accepts: the
-// already-resolved context of the parent scope (e.g. account's output),
-// passed down so this level doesn't have to re-derive it from scratch.
-type contextInitModel struct {
+type contextDataSourceModel struct {
 	Platform    types.String `tfsdk:"platform"`
 	Account     types.String `tfsdk:"account"`
 	Environment types.String `tfsdk:"environment"`
 	Service     types.String `tfsdk:"service"`
+	Scope       types.String `tfsdk:"scope"`
 	Metadata    types.Map    `tfsdk:"metadata"`
-}
-
-type contextDataSourceModel struct {
-	Init        *contextInitModel `tfsdk:"init"`
-	Platform    types.String      `tfsdk:"platform"`
-	Account     types.String      `tfsdk:"account"`
-	Environment types.String      `tfsdk:"environment"`
-	Service     types.String      `tfsdk:"service"`
-	Metadata    types.Dynamic     `tfsdk:"metadata"`
-	Scope       types.String      `tfsdk:"scope"`
-	Labels      types.Map         `tfsdk:"labels"`
+	Annotations types.Map    `tfsdk:"annotations"`
+	Labels      types.Map    `tfsdk:"labels"`
 }
 
 func (d *ContextDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_context"
 }
 
+func (d *ContextDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+	data, err := providerDataFrom(req.ProviderData)
+	if err != nil {
+		resp.Diagnostics.AddError("Unexpected Data Source Configure Type", err.Error())
+		return
+	}
+	d.data = data
+}
+
 func (d *ContextDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Resolves the platform/account/environment/service context for the calling scope: cascades metadata and builds the labels map, exactly as modules/system-context does, but as a single data source read instead of nested module calls.",
+		Description: "Reads a context from the organization's `context.json`. Read-only: the context must already exist (see the `moshlabs_context` resource).",
 		Attributes: map[string]schema.Attribute{
-			"init": schema.SingleNestedAttribute{
-				Description: "The already-resolved context of the parent scope (e.g. the output of a `moshlabs_context` data source one level up). Fields set directly (platform/account/environment/service/metadata) take precedence over the matching init field.",
-				Optional:    true,
-				Attributes: map[string]schema.Attribute{
-					"platform":    schema.StringAttribute{Optional: true},
-					"account":     schema.StringAttribute{Optional: true},
-					"environment": schema.StringAttribute{Optional: true},
-					"service":     schema.StringAttribute{Optional: true},
-					"metadata": schema.MapAttribute{
-						ElementType: types.StringType,
-						Optional:    true,
-					},
-				},
-			},
 			"platform": schema.StringAttribute{
-				Description: "Platform name. Required, directly or via init — this is the top of the hierarchy.",
+				Description: "Platform to read from. Defaults to the provider's `platform`; any platform in the organization can be read.",
 				Optional:    true,
 				Computed:    true,
 			},
 			"account": schema.StringAttribute{
-				Description: "Account name. Leave unset to resolve a platform-scoped context.",
+				Description: "Account name. May be omitted when `environment` is set, since environment names are unique within a platform.",
 				Optional:    true,
 				Computed:    true,
 			},
 			"environment": schema.StringAttribute{
-				Description: "Environment name. Requires account to be set (directly or via init). Leave unset to resolve an account-scoped context.",
+				Description: "Environment name.",
 				Optional:    true,
 				Computed:    true,
 			},
 			"service": schema.StringAttribute{
-				Description: "Service name. Requires environment to be set (directly or via init) — a service always belongs to an environment.",
-				Optional:    true,
-				Computed:    true,
-			},
-			"metadata": schema.DynamicAttribute{
-				Description: "Metadata for this scope, merged over init.metadata. Accepts any shape (matching system-context's permissive `any`-typed metadata argument) — only the keys declared by each resolved scope are kept (platform: organization/status/control_plane, all required; account: +ecosystem (required)/cloud/region; environment: +region; service: +version); everything else is silently dropped, same as the HCL module's per-scope object() type coercion. The resolved value is a flat string map in which declared-but-unset keys are present as null.",
+				Description: "Service name. Requires `environment`.",
 				Optional:    true,
 				Computed:    true,
 			},
 			"scope": schema.StringAttribute{
-				Description: "The deepest resolved scope: \"platform\", \"account\", \"environment\", or \"service\".",
+				Description: "Which level of the located context to return: \"platform\", \"account\", \"environment\", or \"service\". Defaults to the deepest coordinate set; must not be deeper than it.",
+				Optional:    true,
+				Computed:    true,
+			},
+			"metadata": schema.MapAttribute{
+				Description: contextAttrDescriptions["metadata"],
+				ElementType: types.StringType,
+				Computed:    true,
+			},
+			"annotations": schema.MapAttribute{
+				Description: contextAttrDescriptions["annotations"],
+				ElementType: types.StringType,
 				Computed:    true,
 			},
 			"labels": schema.MapAttribute{
-				Description: "Cloud-resource-label-safe key/values accumulated across the scope cascade (lowercased, underscores->dashes in keys, dots->dashes in values).",
+				Description: contextAttrDescriptions["labels"],
 				ElementType: types.StringType,
 				Computed:    true,
 			},
@@ -109,162 +103,86 @@ func (d *ContextDataSource) Read(ctx context.Context, req datasource.ReadRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-
-	input := contextInput{
-		Platform:    stringPtrFromTF(config.Platform),
-		Account:     stringPtrFromTF(config.Account),
-		Environment: stringPtrFromTF(config.Environment),
-		Service:     stringPtrFromTF(config.Service),
-	}
-
-	input.Metadata = scalarsFromDynamic(config.Metadata)
-
-	if config.Init != nil {
-		input.Init.Platform = stringPtrFromTF(config.Init.Platform)
-		input.Init.Account = stringPtrFromTF(config.Init.Account)
-		input.Init.Environment = stringPtrFromTF(config.Init.Environment)
-		input.Init.Service = stringPtrFromTF(config.Init.Service)
-
-		input.Init.Metadata = stringMapFromTF(config.Init.Metadata)
-	}
-
-	result, err := computeContext(input)
-	if err != nil {
-		resp.Diagnostics.AddError("Unable to resolve context", err.Error())
+	if d.data == nil {
+		resp.Diagnostics.AddError("Provider not configured", "The moshlabs provider has not been configured.")
 		return
 	}
 
-	config.Platform = stringPtrToTF(result.Platform)
-	config.Account = stringPtrToTF(result.Account)
-	config.Environment = stringPtrToTF(result.Environment)
-	config.Service = stringPtrToTF(result.Service)
-	config.Scope = types.StringValue(result.Scope)
+	c := contextCoords{
+		Platform:    config.Platform.ValueString(),
+		Account:     config.Account.ValueString(),
+		Environment: config.Environment.ValueString(),
+		Service:     config.Service.ValueString(),
+	}
+	if c.Platform == "" {
+		platform, err := d.data.requirePlatform()
+		if err != nil {
+			resp.Diagnostics.AddError("Unable to read context", err.Error())
+			return
+		}
+		c.Platform = platform
+	}
 
-	metadataMapVal, diags := types.MapValueFrom(ctx, types.StringType, stringMapToTF(result.Metadata))
+	st, err := d.data.store(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to open context backend", err.Error())
+		return
+	}
+	doc, _, err := loadContextDocument(ctx, st)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read context.json", err.Error())
+		return
+	}
+
+	result, err := lookupContext(doc, c, config.Scope.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read context", err.Error())
+		return
+	}
+
+	vals, diags := contextResultValues(ctx, result)
 	resp.Diagnostics.Append(diags...)
-	config.Metadata = types.DynamicValue(metadataMapVal)
-
-	labelsVal, diags := types.MapValueFrom(ctx, types.StringType, result.Labels)
-	resp.Diagnostics.Append(diags...)
-	config.Labels = labelsVal
-
 	if resp.Diagnostics.HasError() {
 		return
 	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &config)...)
+	state := contextDataSourceModel{
+		Platform:    vals["platform"].(types.String),
+		Account:     vals["account"].(types.String),
+		Environment: vals["environment"].(types.String),
+		Service:     vals["service"].(types.String),
+		Scope:       vals["scope"].(types.String),
+		Metadata:    vals["metadata"].(types.Map),
+		Annotations: vals["annotations"].(types.Map),
+		Labels:      vals["labels"].(types.Map),
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-func stringPtrFromTF(v types.String) *string {
-	if v.IsNull() || v.IsUnknown() {
-		return nil
+// lookupContext locates a context from possibly-partial coordinates and
+// resolves it at the requested scope (default: the deepest coordinate set).
+func lookupContext(doc *contextDocument, c contextCoords, scope string) (contextResult, error) {
+	if c.Service != "" && c.Environment == "" {
+		return contextResult{}, fmt.Errorf("service %q requires an environment", c.Service)
 	}
-	s := v.ValueString()
-	return &s
-}
-
-func stringPtrToTF(v *string) types.String {
-	if v == nil {
-		return types.StringNull()
-	}
-	return types.StringValue(*v)
-}
-
-// stringMapFromTF decodes a types.Map(String) into a Go map, keeping null
-// elements as nil. init.metadata routinely carries explicit nulls — the HCL
-// module's object() coercion fills unset optional attributes (e.g. `region`)
-// with null rather than omitting the key — and the distinction matters: a
-// required attribute (e.g. control_plane) that is present-but-null passes the
-// HCL type check, while an absent one fails it.
-func stringMapFromTF(m types.Map) map[string]*string {
-	if m.IsNull() || m.IsUnknown() {
-		return nil
-	}
-	out := map[string]*string{}
-	for k, v := range m.Elements() {
-		sv, ok := v.(types.String)
-		if !ok || sv.IsUnknown() {
-			continue
+	if c.Environment != "" && c.Account == "" {
+		account, err := doc.findEnvironmentAccount(c.Platform, c.Environment)
+		if err != nil {
+			return contextResult{}, err
 		}
-		out[k] = stringPtrFromTF(sv)
+		c.Account = account
 	}
-	return out
-}
-
-// stringMapToTF converts a nil-able string map into framework values, so
-// declared-but-unset metadata keys surface as null elements.
-func stringMapToTF(m map[string]*string) map[string]types.String {
-	out := make(map[string]types.String, len(m))
-	for k, v := range m {
-		out[k] = stringPtrToTF(v)
+	deepest := c.scope()
+	if scope == "" {
+		scope = deepest
 	}
-	return out
-}
-
-// scalarsFromDynamic extracts a best-effort string map out of a Dynamic
-// value of arbitrary shape (object or map), mirroring the permissiveness of
-// system-context's `variable "metadata" { type = any }`. Null entries are
-// kept as nil (an explicit null overrides init.metadata in HCL merge()).
-// Non-scalar entries (nested objects, lists, etc.) are silently dropped
-// rather than erroring — the per-scope attribute lists in computeContext
-// decide which keys matter, and irrelevant keys (e.g. system-service passing
-// its whole var.config, which includes a nested "variables" map) were never
-// inspected by the original HCL module either, since its object() type
-// coercion only ever looked at the specific attributes it declared.
-func scalarsFromDynamic(d types.Dynamic) map[string]*string {
-	if d.IsNull() || d.IsUnknown() || d.IsUnderlyingValueNull() || d.IsUnderlyingValueUnknown() {
-		return nil
+	if scopeDepth(scope) < 0 {
+		return contextResult{}, fmt.Errorf("scope must be one of %s, got %q", quoteJoin(scopes), scope)
 	}
-
-	var elements map[string]attr.Value
-	switch v := d.UnderlyingValue().(type) {
-	case types.Object:
-		elements = v.Attributes()
-	case types.Map:
-		elements = v.Elements()
-	default:
-		return nil
+	if scopeDepth(scope) > scopeDepth(deepest) {
+		return contextResult{}, fmt.Errorf("scope %q is deeper than the coordinates given, which locate a %s", scope, deepest)
 	}
-
-	out := map[string]*string{}
-	for k, v := range elements {
-		if s, ok := scalarAttrValueToString(v); ok {
-			out[k] = s
-		}
+	if _, err := doc.resolve(c); err != nil {
+		return contextResult{}, err
 	}
-	return out
-}
-
-// scalarAttrValueToString returns (nil, true) for a null scalar, and
-// (_, false) for unknowns and non-scalars, which are skipped.
-func scalarAttrValueToString(v attr.Value) (*string, bool) {
-	if v.IsUnknown() {
-		return nil, false
-	}
-	switch val := v.(type) {
-	case types.String:
-		if val.IsNull() {
-			return nil, true
-		}
-		return strptr(val.ValueString()), true
-	case types.Bool:
-		if val.IsNull() {
-			return nil, true
-		}
-		return strptr(strconv.FormatBool(val.ValueBool())), true
-	case types.Number:
-		if val.IsNull() {
-			return nil, true
-		}
-		return strptr(val.ValueBigFloat().Text('f', -1)), true
-	case types.Dynamic:
-		// A literal `null` in an object expression has no type of its own,
-		// so it arrives as a null Dynamic rather than a null String.
-		if val.IsNull() || val.IsUnderlyingValueNull() {
-			return nil, true
-		}
-		return scalarAttrValueToString(val.UnderlyingValue())
-	default:
-		return nil, false
-	}
+	return doc.resolve(c.truncate(scope))
 }

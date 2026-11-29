@@ -130,6 +130,36 @@ func TestStateResourceRender_RejectsNullValue(t *testing.T) {
 	}
 }
 
+func TestStoredTypeOutdated(t *testing.T) {
+	ctx := context.Background()
+	s3Type := types.ObjectType{AttrTypes: map[string]attr.Type{"bucket": types.StringType, "region": types.StringType}}
+	value := dynamicObject(t,
+		map[string]attr.Value{"bucket": types.StringValue("state"), "s3": types.ObjectNull(s3Type.AttrTypes)},
+		map[string]attr.Type{"bucket": types.StringType, "s3": s3Type},
+	)
+	name := types.StringValue("platform")
+
+	v, typ, err := dynamicValueAndType(ctx, value)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	current, err := renderStateJSON("platform", v, typ, false, "1.9.8", 1, "l")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if storedTypeOutdated(ctx, name, value, types.StringValue(current)) {
+		t.Fatal("a document written by this provider reported as outdated")
+	}
+
+	legacy, err := renderStateJSON("platform", v, []interface{}{"object", map[string]interface{}{"bucket": "string", "s3": "string"}}, false, "1.9.8", 1, "l")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !storedTypeOutdated(ctx, name, value, types.StringValue(legacy)) {
+		t.Fatal("a document recording null s3 as \"string\" was not reported as outdated")
+	}
+}
+
 // ---------------------------------------------------------------------
 // stringOrDefault
 // ---------------------------------------------------------------------

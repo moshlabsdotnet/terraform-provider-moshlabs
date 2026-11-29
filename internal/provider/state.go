@@ -68,17 +68,17 @@ func renderStateJSON(name string, value, typ interface{}, sensitive bool, terraf
 // "object" and "tuple" are the more permissive of each pair, so anything a
 // narrower type would allow a consumer to do, these still allow.
 //
-// A null is always recorded as type "string", regardless of what the field
-// actually holds when non-null — this matches the default go-cty's own
-// ImpliedType() picks when a concrete type can't be inferred from a bare
-// JSON null, and keeps null handling independent of exactly how far
-// Terraform core happened to propagate a concrete type for that value.
+// A null is recorded with the type Terraform gave it, e.g. a null optional
+// object attribute as that object type, so a consumer can pass it on to
+// anything expecting that type. A null with no concrete type (a bare `null`
+// literal) is recorded as "dynamic", which converts to any type.
 func stateValueAndType(v tftypes.Value) (interface{}, interface{}, error) {
 	if !v.IsKnown() {
 		return nil, nil, fmt.Errorf("value contains an unknown element — system-state requires a fully known value (e.g. an already-applied output, not an in-flight resource attribute)")
 	}
 	if v.IsNull() {
-		return nil, "string", nil
+		typ, err := stateType(v.Type())
+		return nil, typ, err
 	}
 
 	t := v.Type()
@@ -141,6 +141,54 @@ func stateValueAndType(v tftypes.Value) (interface{}, interface{}, error) {
 	default:
 		return nil, nil, fmt.Errorf("unsupported type %s", t)
 	}
+}
+
+// stateType encodes a type the way Terraform records output types in a state
+// file.
+func stateType(t tftypes.Type) (interface{}, error) {
+	switch {
+	case t.Is(tftypes.String):
+		return "string", nil
+	case t.Is(tftypes.Bool):
+		return "bool", nil
+	case t.Is(tftypes.Number):
+		return "number", nil
+	case t.Is(tftypes.DynamicPseudoType):
+		return "dynamic", nil
+	}
+
+	switch tt := t.(type) {
+	case tftypes.List:
+		elem, err := stateType(tt.ElementType)
+		return []interface{}{"list", elem}, err
+	case tftypes.Set:
+		elem, err := stateType(tt.ElementType)
+		return []interface{}{"set", elem}, err
+	case tftypes.Map:
+		elem, err := stateType(tt.ElementType)
+		return []interface{}{"map", elem}, err
+	case tftypes.Tuple:
+		elems := make([]interface{}, len(tt.ElementTypes))
+		for i, et := range tt.ElementTypes {
+			e, err := stateType(et)
+			if err != nil {
+				return nil, err
+			}
+			elems[i] = e
+		}
+		return []interface{}{"tuple", elems}, nil
+	case tftypes.Object:
+		attrs := make(map[string]interface{}, len(tt.AttributeTypes))
+		for k, at := range tt.AttributeTypes {
+			a, err := stateType(at)
+			if err != nil {
+				return nil, err
+			}
+			attrs[k] = a
+		}
+		return []interface{}{"object", attrs}, nil
+	}
+	return nil, fmt.Errorf("unsupported type %s", t)
 }
 
 // dynamicValueAndType validates a config/plan Dynamic value (non-null,

@@ -114,11 +114,28 @@ func TestAccContextResource_Lifecycle(t *testing.T) {
 	st := store.NewMemory()
 	qa := contextCoords{Platform: "core", Account: "moshlabs-dev", Environment: "qa"}
 
+	known := func(address string, value string, keys ...string) plancheck.PlanCheck {
+		p := tfjsonpath.New("context")
+		for _, k := range keys {
+			p = p.AtMapKey(k)
+		}
+		return plancheck.ExpectKnownValue(address, p, knownvalue.StringExact(value))
+	}
+
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testFactories(st),
 		Steps: []resource.TestStep{
 			{
 				Config: hierarchy("us-east1"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						known("moshlabs_context.service", "us-east1", "metadata", "region"),
+						known("moshlabs_context.service", "1.4.0", "metadata", "version"),
+						known("moshlabs_context.service", "staging", "labels", "env"),
+						known("moshlabs_context.service", "development", "labels", "ecosystem"),
+						known("moshlabs_context.service", "moshlabs-dev-a1b2", "annotations", "cloud.moshlabs.net/gcp/project_id"),
+					},
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("moshlabs_context.service", "id", "core/moshlabs-dev/staging/api"),
 					resource.TestCheckResourceAttr("moshlabs_context.service", "context.scope", "service"),
@@ -137,7 +154,16 @@ func TestAccContextResource_Lifecycle(t *testing.T) {
 			},
 			{
 				Config: hierarchy("us-west1"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("moshlabs_context.service", plancheck.ResourceActionUpdate),
+						known("moshlabs_context.account", "us-west1", "metadata", "region"),
+						known("moshlabs_context.service", "us-west1", "metadata", "region"),
+						known("moshlabs_context.service", "api", "labels", "service"),
+					},
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("moshlabs_context.service", "context.metadata.region", "us-west1"),
 					resource.TestCheckResourceAttr("moshlabs_context.account", "context.metadata.region", "us-west1"),
 					checkStored(st, "core/moshlabs-dev", func(e *contextEntry) bool { return e.Metadata["region"] == "us-west1" }),
 				),
@@ -219,6 +245,76 @@ func TestAccContextResource_AnnotationChangeKeepsContextKnown(t *testing.T) {
 					},
 				},
 				Check: resource.TestCheckNoResourceAttr("moshlabs_context.account", "context.annotations.cloud.moshlabs.net/gcp/project_id"),
+			},
+		},
+	})
+}
+
+func TestAccContextResource_StoredParentKnownAtPlan(t *testing.T) {
+	st := store.NewMemory()
+	injectContext(t, st, contextCoords{Platform: "core"}, contextEntry{Metadata: sm("organization", "moshlabs.net", "status", "ACTIVE", "control_plane", "core")})
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testFactories(st),
+		Steps: []resource.TestStep{
+			{
+				Config: testProviderBlock + `
+resource "moshlabs_context" "account" {
+  init     = { platform = "core" }
+  account  = "moshlabs-dev"
+  metadata = { ecosystem = "development", cloud = "gcp" }
+}
+`,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectKnownValue("moshlabs_context.account",
+							tfjsonpath.New("context").AtMapKey("metadata").AtMapKey("organization"), knownvalue.StringExact("moshlabs.net")),
+						plancheck.ExpectKnownValue("moshlabs_context.account",
+							tfjsonpath.New("context").AtMapKey("labels").AtMapKey("terraform"), knownvalue.StringExact("true")),
+					},
+				},
+			},
+		},
+	})
+}
+
+func TestAccContextResource_UnknownInputStaysPending(t *testing.T) {
+	st := store.NewMemory()
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testFactories(st),
+		Steps: []resource.TestStep{
+			{
+				Config: testProviderBlock + `
+resource "terraform_data" "project" {}
+
+resource "moshlabs_context" "platform" {
+  metadata = { organization = "moshlabs.net", status = "ACTIVE", control_plane = "core" }
+}
+
+resource "moshlabs_context" "account" {
+  init     = moshlabs_context.platform.context
+  account  = "moshlabs-dev"
+  metadata = { ecosystem = "development", cloud = "gcp" }
+  annotations = {
+    "cloud.moshlabs.net/gcp/project_id" = terraform_data.project.id
+  }
+}
+
+resource "moshlabs_context" "environment" {
+  init        = moshlabs_context.account.context
+  environment = "staging"
+}
+`,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectKnownValue("moshlabs_context.platform",
+							tfjsonpath.New("context").AtMapKey("labels").AtMapKey("platform"), knownvalue.StringExact("core")),
+						plancheck.ExpectUnknownValue("moshlabs_context.account", tfjsonpath.New("context").AtMapKey("labels")),
+						plancheck.ExpectUnknownValue("moshlabs_context.environment", tfjsonpath.New("context").AtMapKey("labels")),
+					},
+				},
+				Check: resource.TestCheckResourceAttr("moshlabs_context.environment", "context.labels.environment", "staging"),
 			},
 		},
 	})

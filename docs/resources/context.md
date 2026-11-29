@@ -63,7 +63,7 @@ output "service_labels" {
 - `account` (String) Account name. Leave unset (and unset in init) to manage the platform context itself.
 - `annotations` (Map of String) Free-form `<dns-prefix>/<path>` keyed data for downstream consumers, e.g. `cloud.moshlabs.net/gcp/project_id`. Only the key format is validated.
 - `environment` (String) Environment name. Requires an account.
-- `init` (Attributes) The context of a higher scope to build on, e.g. another `moshlabs_context` resource's `context` or a `moshlabs_context` data source. Only its coordinates are used; the parent must exist in context.json and belong to the provider's platform. (see [below for nested schema](#nestedatt--init))
+- `init` (Attributes) The context of a higher scope to build on, e.g. another `moshlabs_context` resource's `context` or a `moshlabs_context` data source. Its coordinates position this context, and must belong to the provider's platform. When it is the immediate parent's full resolved context, `context` is resolved from it at plan time, so a whole hierarchy is known before apply; otherwise the parent is read from context.json. The parent must exist in context.json by apply. (see [below for nested schema](#nestedatt--init))
 - `metadata` (Map of String) Metadata for this context's own scope only. platform: `organization`, `status`, `control_plane` (all required); account: `ecosystem`, `cloud` (required, immutable), `region`; environment: `region`; service: `version`. Any other key is an error.
 - `service` (String) Service name. Requires an environment.
 
@@ -77,10 +77,14 @@ output "service_labels" {
 
 Optional:
 
-- `account` (String)
-- `environment` (String)
-- `platform` (String)
-- `service` (String)
+- `account` (String) Account name, or null above account scope.
+- `annotations` (Map of String) Annotations cascaded from the platform down to this scope; a lower scope overrides an inherited key.
+- `environment` (String) Environment name, or null above environment scope.
+- `labels` (Map of String) Cloud-resource-label-safe key/values accumulated across the scope cascade (lowercased, underscores->dashes in keys, dots->dashes in values).
+- `metadata` (Map of String) Metadata cascaded from the platform down to this scope. Every key declared by a resolved scope is present; unset optional keys are null. Includes `platform` and `scope`.
+- `platform` (String) Platform name.
+- `scope` (String) The resolved scope: "platform", "account", "environment", or "service".
+- `service` (String) Service name, or null above service scope.
 
 
 <a id="nestedatt--context"></a>

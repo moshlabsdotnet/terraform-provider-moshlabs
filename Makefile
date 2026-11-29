@@ -23,13 +23,16 @@ SWITCH_FILE := $(CURDIR)/.local.tfrc
 MOSHLABS_TF := registry.terraform.io/moshlabsdotnet/moshlabs
 MOSHLABS_TOFU := registry.opentofu.org/moshlabsdotnet/moshlabs
 
-.PHONY: build test install local mirror remote status
+.PHONY: build test testacc install local mirror remote status
 
 build:
 	go build ./...
 
 test:
 	go test ./... -v
+
+testacc:
+	TF_ACC=1 go test ./... -v
 
 install:
 	go install .

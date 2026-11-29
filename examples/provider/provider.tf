@@ -5,10 +5,22 @@ terraform {
   required_providers {
     moshlabs = {
       source  = "moshlabsdotnet/moshlabs"
-      version = "~> 1.0"
+      version = "~> 2.0"
     }
   }
 }
 
-# The provider takes no configuration.
-provider "moshlabs" {}
+provider "moshlabs" {
+  platform = "core"
+  backend = {
+    gcs = { bucket = "acme-context" }
+  }
+}
+
+# Or, with the organization's context.json in S3:
+# provider "moshlabs" {
+#   platform = "core"
+#   backend = {
+#     s3 = { bucket = "acme-context", region = "us-east-1" }
+#   }
+# }

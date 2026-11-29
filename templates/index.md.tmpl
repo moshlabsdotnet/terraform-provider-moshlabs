@@ -9,8 +9,10 @@ description: |-
 
 {{ .Description | trimspace }}
 
-The provider takes no configuration.
+`platform` and `backend` are only required when a `moshlabs_context` resource or data source is used. The backend bucket holds `context.json`, the organization's full set of contexts; see the [context taxonomy guide](guides/context-taxonomy.md) for the rules every write is validated against.
 
 ## Example Usage
 
 {{ tffile "examples/provider/provider.tf" }}
+
+{{ .SchemaMarkdown | trimspace }}

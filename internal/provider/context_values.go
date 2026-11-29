@@ -134,6 +134,26 @@ func knownStringMap(m types.Map) (map[string]string, bool) {
 	return out, true
 }
 
+// nullableStringMap decodes a resolved context's metadata, keeping null
+// elements as nil. ok is false when the map or any element is unknown.
+func nullableStringMap(m types.Map) (map[string]*string, bool) {
+	if m.IsUnknown() {
+		return nil, false
+	}
+	out := map[string]*string{}
+	if m.IsNull() {
+		return out, true
+	}
+	for k, v := range m.Elements() {
+		s, isString := v.(types.String)
+		if !isString || s.IsUnknown() {
+			return nil, false
+		}
+		out[k] = stringPtrFromTF(s)
+	}
+	return out, true
+}
+
 // storedStringMap renders a stored map back into state, keeping the prior
 // value's shape (null vs empty, null elements) when the content agrees, so a
 // refresh doesn't produce a spurious diff.

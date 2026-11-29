@@ -23,83 +23,121 @@ type contextResult struct {
 	Labels      map[string]string
 }
 
-// resolve walks the stored tree from the platform down to c, cascading
-// metadata and annotations and accumulating labels at each scope.
+// resolve walks the stored tree from the platform down to c, resolving each
+// scope on top of the one above it.
 func (d *contextDocument) resolve(c contextCoords) (contextResult, error) {
 	names := c.names()
 	if len(names) == 0 {
 		return contextResult{}, fmt.Errorf("platform must be set")
 	}
 
-	var result contextResult
-	var labels map[string]*string
+	var parent *contextResult
 	for depth := range names {
 		at := c.truncate(scopes[depth])
 		e := d.entry(at)
 		if e == nil {
 			return contextResult{}, fmt.Errorf("%s %q not found in context.json", scopes[depth], at.id())
 		}
-
-		scope := scopes[depth]
-		own := map[string]*string{}
-		for _, a := range scopeMetadataAttrs[scope] {
-			if v, ok := e.Metadata[a.Name]; ok {
-				own[a.Name] = strptr(v)
-			} else {
-				own[a.Name] = nil
-			}
-		}
-		metadata := overlayMetadata(result.Metadata, own)
-		metadata["scope"] = strptr(scope)
-
-		annotations := map[string]string{}
-		for k, v := range result.Annotations {
-			annotations[k] = v
-		}
-		for k, v := range e.Annotations {
-			annotations[k] = v
-		}
-
-		platform := strptr(c.Platform)
-		switch scope {
-		case scopePlatform:
-			metadata["platform"] = platform
-			labels = mergeMetadata(
-				map[string]*string{"platform": platform},
-				filterKeys(metadata, "scope"),
-				map[string]*string{"terraform": strptr("true")},
-			)
-			result.Platform = platform
-		case scopeAccount:
-			labels = mergeMetadata(
-				labels,
-				map[string]*string{"platform": platform, "account": strptr(c.Account)},
-				filterKeys(metadata, "scope", "platform", "ecosystem"),
-			)
-			result.Account = strptr(c.Account)
-		case scopeEnvironment:
-			labels = mergeMetadata(
-				labels,
-				map[string]*string{"platform": platform, "account": strptr(c.Account), "environment": strptr(c.Environment)},
-				filterKeys(metadata, "scope"),
-			)
-			result.Environment = strptr(c.Environment)
-		case scopeService:
-			labels = mergeMetadata(
-				labels,
-				map[string]*string{"platform": platform, "account": strptr(c.Account), "environment": strptr(c.Environment), "service": strptr(c.Service)},
-				filterKeys(metadata, "scope"),
-				map[string]*string{"env": strptr(c.Environment)},
-			)
-			result.Service = strptr(c.Service)
-		}
-
-		result.Scope = scope
-		result.Metadata = metadata
-		result.Annotations = annotations
-		result.Labels = normalizeLabels(labels)
+		result := resolveScope(parent, at, *e)
+		parent = &result
 	}
-	return result, nil
+	return *parent, nil
+}
+
+// resolveScope resolves the context at c from its parent's resolved context
+// (nil at platform scope) and c's own entry: metadata and annotations cascade
+// over the parent's, and labels accumulate on top of the parent's. It needs
+// nothing but those two inputs, so a context can be resolved at plan time
+// from a parent context passed through the configuration.
+func resolveScope(parent *contextResult, c contextCoords, e contextEntry) contextResult {
+	var result contextResult
+	if parent != nil {
+		result = *parent
+	}
+	scope := c.scope()
+
+	own := map[string]*string{}
+	for _, a := range scopeMetadataAttrs[scope] {
+		if v, ok := e.Metadata[a.Name]; ok {
+			own[a.Name] = strptr(v)
+		} else {
+			own[a.Name] = nil
+		}
+	}
+	metadata := overlayMetadata(result.Metadata, own)
+	metadata["scope"] = strptr(scope)
+
+	annotations := map[string]string{}
+	for k, v := range result.Annotations {
+		annotations[k] = v
+	}
+	for k, v := range e.Annotations {
+		annotations[k] = v
+	}
+
+	labels := map[string]string{}
+	platform := strptr(c.Platform)
+	var layer map[string]*string
+	switch scope {
+	case scopePlatform:
+		metadata["platform"] = platform
+		layer = mergeMetadata(
+			map[string]*string{"platform": platform},
+			filterKeys(metadata, "scope"),
+			map[string]*string{"terraform": strptr("true")},
+		)
+		result.Platform = platform
+	case scopeAccount:
+		layer = mergeMetadata(
+			map[string]*string{"platform": platform, "account": strptr(c.Account)},
+			filterKeys(metadata, "scope", "platform", "ecosystem"),
+		)
+		result.Account = strptr(c.Account)
+	case scopeEnvironment:
+		layer = mergeMetadata(
+			map[string]*string{"platform": platform, "account": strptr(c.Account), "environment": strptr(c.Environment)},
+			filterKeys(metadata, "scope"),
+		)
+		result.Environment = strptr(c.Environment)
+	case scopeService:
+		layer = mergeMetadata(
+			map[string]*string{"platform": platform, "account": strptr(c.Account), "environment": strptr(c.Environment), "service": strptr(c.Service)},
+			filterKeys(metadata, "scope"),
+			map[string]*string{"env": strptr(c.Environment)},
+		)
+		result.Service = strptr(c.Service)
+	}
+	if scope != scopePlatform {
+		for k, v := range result.Labels {
+			labels[k] = v
+		}
+	}
+	for k, v := range normalizeLabels(layer) {
+		labels[k] = v
+	}
+
+	result.Scope = scope
+	result.Metadata = metadata
+	result.Annotations = annotations
+	result.Labels = labels
+	return result
+}
+
+// coords is the position of a resolved context.
+func (r contextResult) coords() contextCoords {
+	return contextCoords{
+		Platform:    derefString(r.Platform),
+		Account:     derefString(r.Account),
+		Environment: derefString(r.Environment),
+		Service:     derefString(r.Service),
+	}
+}
+
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 func strptr(s string) *string { return &s }

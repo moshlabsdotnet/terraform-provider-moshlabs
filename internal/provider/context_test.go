@@ -4,6 +4,7 @@
 package provider
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -248,6 +249,38 @@ func TestResolve_EnvironmentRegionOverridesAccount(t *testing.T) {
 	env, _ = d.resolve(contextCoords{Platform: "Acme_Plat", Account: "Acct.One", Environment: "dev"})
 	if got := derefPtr(env.Metadata["region"]); got != "us-west1" {
 		t.Fatalf("unset environment region = %s, want inherited us-west1", got)
+	}
+}
+
+func TestResolveScope_FromParentContextObject(t *testing.T) {
+	d := cascadeDocument()
+	p := contextCoords{Platform: "Acme_Plat", Account: "Acct.One", Environment: "dev", Service: "api_svc"}
+
+	for _, scope := range []string{scopeAccount, scopeEnvironment, scopeService} {
+		t.Run(scope, func(t *testing.T) {
+			c := p.truncate(scope)
+			parent, err := d.resolve(c.truncate(scopes[len(c.names())-2]))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			obj, diags := contextResultObject(context.Background(), parent)
+			if diags.HasError() {
+				t.Fatalf("contextResultObject: %v", diags)
+			}
+			fromInit, full, known := contextResourceModel{Init: obj}.initContext()
+			if !full || !known {
+				t.Fatalf("initContext full=%v known=%v, want both true", full, known)
+			}
+
+			got := resolveScope(&fromInit, c, *d.entry(c))
+			want, err := d.resolve(c)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("resolveScope from init = %+v\n want %+v", got, want)
+			}
+		})
 	}
 }
 

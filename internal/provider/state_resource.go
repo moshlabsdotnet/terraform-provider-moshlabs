@@ -4,7 +4,9 @@
 package provider
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 
 	uuid "github.com/hashicorp/go-uuid"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -133,7 +135,8 @@ func (r *StateResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 
 	changed := !plan.Name.Equal(state.Name) ||
 		!plan.Value.Equal(state.Value) ||
-		!plan.Sensitive.Equal(state.Sensitive)
+		!plan.Sensitive.Equal(state.Sensitive) ||
+		storedTypeOutdated(ctx, plan.Name, plan.Value, state.JSON)
 
 	if !changed {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("serial"), state.Serial)...)
@@ -154,6 +157,40 @@ func (r *StateResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	if config.TerraformVersion.IsNull() {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("terraform_version"), types.StringUnknown())...)
 	}
+}
+
+// storedTypeOutdated reports whether the stored document records a different
+// type for the value than this provider would write, e.g. a document written
+// before nulls kept their own types, so it is rewritten on the next apply.
+func storedTypeOutdated(ctx context.Context, name types.String, value types.Dynamic, stored types.String) bool {
+	if stored.IsNull() || stored.IsUnknown() {
+		return false
+	}
+	_, typ, err := dynamicValueAndType(ctx, value)
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		Outputs map[string]struct {
+			Type interface{} `json:"type"`
+		} `json:"outputs"`
+	}
+	if err := json.Unmarshal([]byte(stored.ValueString()), &doc); err != nil {
+		return false
+	}
+	output, ok := doc.Outputs[name.ValueString()]
+	if !ok {
+		return false
+	}
+	want, err := json.Marshal(typ)
+	if err != nil {
+		return false
+	}
+	got, err := json.Marshal(output.Type)
+	if err != nil {
+		return false
+	}
+	return !bytes.Equal(want, got)
 }
 
 func (r *StateResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {

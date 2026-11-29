@@ -47,17 +47,40 @@ func TestStateValueAndType_Number(t *testing.T) {
 }
 
 func TestStateValueAndType_Null(t *testing.T) {
-	// A null is always recorded as type "string", regardless of the
-	// declared/eventual type of the field — see the doc comment on
-	// stateValueAndType for why (matches go-cty's own ImpliedType default,
-	// and sidesteps needing to trust how far Terraform core happened to
-	// propagate a concrete type through a `null` literal).
 	v, typ, err := stateValueAndType(tftypes.NewValue(tftypes.String, nil))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if v != nil || typ != "string" {
 		t.Fatalf("got (%#v, %#v), want (nil, \"string\")", v, typ)
+	}
+}
+
+func TestStateValueAndType_NullKeepsItsType(t *testing.T) {
+	s3 := tftypes.Object{AttributeTypes: map[string]tftypes.Type{"bucket": tftypes.String, "region": tftypes.String}}
+	gcs := tftypes.Object{AttributeTypes: map[string]tftypes.Type{"bucket": tftypes.String}}
+	backend := tftypes.NewValue(
+		tftypes.Object{AttributeTypes: map[string]tftypes.Type{"gcs": gcs, "s3": s3, "tags": tftypes.Map{ElementType: tftypes.String}, "any": tftypes.DynamicPseudoType}},
+		map[string]tftypes.Value{
+			"gcs":  tftypes.NewValue(gcs, map[string]tftypes.Value{"bucket": tftypes.NewValue(tftypes.String, "state")}),
+			"s3":   tftypes.NewValue(s3, nil),
+			"tags": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+			"any":  tftypes.NewValue(tftypes.DynamicPseudoType, nil),
+		},
+	)
+
+	_, typ, err := stateValueAndType(backend)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []interface{}{"object", map[string]interface{}{
+		"gcs":  []interface{}{"object", map[string]interface{}{"bucket": "string"}},
+		"s3":   []interface{}{"object", map[string]interface{}{"bucket": "string", "region": "string"}},
+		"tags": []interface{}{"map", "string"},
+		"any":  "dynamic",
+	}}
+	if !reflect.DeepEqual(typ, want) {
+		t.Fatalf("type = %#v\n want %#v", typ, want)
 	}
 }
 

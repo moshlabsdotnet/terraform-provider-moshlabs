@@ -102,6 +102,20 @@ additional edge cases (null-level handling when `root_scope` requests a level th
 `scoped = false` without a name, invalid `root_scope`) that were verified empirically against the live
 `system-resource` module before being encoded as tests.
 
+## `moshlabs_reference`
+
+Resolves `[platform:][path][#name]` to exactly one context, relative to `from`. Syntax:
+[docs/guides/references.md](docs/guides/references.md).
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `ref` | string | e.g. `billing#invoices` (sibling), `./billing` (child), `../..#events`, `core:ledger`, `/acme-prod/prod/api`. |
+| `from` | object, optional | The starting context (`var.context`, a `moshlabs_context`, or another reference's `context`). Only `platform`/`account`/`environment`/`service` are read. Defaults to the provider's platform. |
+| `canonical` | computed | `platform[/account[/environment[/service]]][#name]` — equal iff same resource. |
+| `name` | computed | The `#name` part, or null. |
+| `context` | computed object | The resolved context, same shape as the `moshlabs_context` resource's `context`. |
+| `resource` | computed object | `name`/`delimiter`/`scoped`/`root_scope`/`result` — what `moshlabs_resource` returns for `context` + `#name` with its defaults. `result` is null when that yields no name. |
+
 ## `moshlabs_state`
 
 Manages a Terraform state v4 JSON document holding a single output, shaped exactly like a real

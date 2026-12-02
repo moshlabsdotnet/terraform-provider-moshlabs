@@ -179,6 +179,7 @@ func (p *MoshlabsProvider) DataSources(_ context.Context) []func() datasource.Da
 	return []func() datasource.DataSource{
 		NewContextDataSource,
 		NewResourceDataSource,
+		NewReferenceDataSource,
 	}
 }
 
